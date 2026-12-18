@@ -1,5 +1,5 @@
 name: 'Build Multi Arch manifest'
-description: 'Composite Action to build multi arch manifest from amd64 & arm64 images and push to Azure and Harbor registries'
+description: 'Composite Action to build a manifest from amd64 and/or arm64 images and push to Azure and Harbor registries'
 
 inputs:
   version:
@@ -10,13 +10,18 @@ inputs:
     description: 'Comma-seperated list of new tags to retag the multi arch image'
     required: true
     type: string
+  architectures:
+    description: 'Comma-separated list of architectures (amd64, arm64) to include in the manifest. The matching amd_tag/arm_tag must be set for each one'
+    required: false
+    type: string
+    default: 'amd64,arm64'
   amd_tag:
-    description: 'Tag used to identify the amd image built for this composite action run to include in the multi arch image manifest (Build ID)'
-    required: true
+    description: 'Tag used to identify the amd image built for this composite action run to include in the multi arch image manifest (Build ID). Required when architectures includes amd64'
+    required: false
     type: string
   arm_tag:
-    description: 'Tag used to identify the arm image built for this composite action run to include in the multi arch image manifest (Build ID)'
-    required: true
+    description: 'Tag used to identify the arm image built for this composite action run to include in the multi arch image manifest (Build ID). Required when architectures includes arm64'
+    required: false
     type: string
   module:
     description: 'Module to build (product, devdb, editions)'
@@ -98,13 +103,43 @@ runs:
         id: manifest
         shell: bash
         run: |
+            # Strip all whitespace first: `read` only consumes one line, so a multiline
+            # value would otherwise silently drop every architecture after the first line.
+            ARCHITECTURES="${ARCHITECTURES//[[:space:]]/}"
+            IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
+            SOURCES=()
+            SEEN=","
+            for arch in "${ARCHS[@]}"; do
+              [ -n "$arch" ] || continue
+              case "$arch" in
+                amd64) tag="$AMD_TAG"; tag_input=amd_tag ;;
+                arm64) tag="$ARM_TAG"; tag_input=arm_tag ;;
+                *)
+                  echo "::error::Unknown architecture '$arch' in architectures input (allowed: amd64, arm64)"
+                  exit 1
+                  ;;
+              esac
+              case "$SEEN" in *",$arch,"*) continue ;; esac
+              SEEN="$SEEN$arch,"
+              if [ -z "$tag" ]; then
+                echo "::error::architectures includes $arch but $tag_input is empty"
+                exit 1
+              fi
+              SOURCES+=("$ACR/$ENGINEERING_PREFIX/$MODULE:$tag")
+            done
+            if [ ${#SOURCES[@]} -eq 0 ]; then
+              echo "::error::architectures input is empty; expected amd64 and/or arm64"
+              exit 1
+            fi
+
+            echo "Creating $ACR/$ENGINEERING_PREFIX/$MODULE:$VERSION from: ${SOURCES[*]}"
             docker buildx imagetools create \
               --tag $ACR/$ENGINEERING_PREFIX/$MODULE:$VERSION \
-              $ACR/$ENGINEERING_PREFIX/$MODULE:$AMD_TAG \
-              $ACR/$ENGINEERING_PREFIX/$MODULE:$ARM_TAG
+              "${SOURCES[@]}"
             DIGEST=$(docker buildx imagetools inspect $ACR/$ENGINEERING_PREFIX/$MODULE:$VERSION --format '{{json .Manifest}}' | jq -r '.digest')
             echo "digest=$DIGEST" >> $GITHUB_OUTPUT
         env:
+          ARCHITECTURES: ${{ inputs.architectures }}
           VERSION: ${{ inputs.version }}
           AMD_TAG: ${{ inputs.amd_tag }}
           ARM_TAG: ${{ inputs.arm_tag }}
