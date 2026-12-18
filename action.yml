@@ -103,11 +103,13 @@ runs:
         id: manifest
         shell: bash
         run: |
+            # Strip all whitespace first: `read` only consumes one line, so a multiline
+            # value would otherwise silently drop every architecture after the first line.
+            ARCHITECTURES="${ARCHITECTURES//[[:space:]]/}"
             IFS=',' read -ra ARCHS <<< "$ARCHITECTURES"
             SOURCES=()
             SEEN=","
             for arch in "${ARCHS[@]}"; do
-              arch="${arch//[[:space:]]/}"
               [ -n "$arch" ] || continue
               case "$arch" in
                 amd64) tag="$AMD_TAG"; tag_input=amd_tag ;;
